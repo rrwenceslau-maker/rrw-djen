@@ -1,18 +1,30 @@
-"""Roteamento de comandos recebidos no WhatsApp para ações no Gmail."""
+"""Roteamento das mensagens do WhatsApp: registro no CRM e comandos do Gmail.
+
+Duas responsabilidades com públicos diferentes:
+
+- *Registro no CRM*: vale para todo mundo. Qualquer número que escreva vira
+  contato, ganha pasta no Drive e tem a mensagem gravada na planilha.
+- *Comandos*: só para os números da whitelist. Quem não está nela é registrado
+  em silêncio, sem receber resposta.
+"""
 
 from __future__ import annotations
 
 import base64
 import logging
 import re
+from collections import deque
 from dataclasses import dataclass, field
 from email.utils import parseaddr
 from typing import Any, Callable
 
 from .config import Settings, normalizar_numero
+from .crm import CRM, CRMError
+from .drive import DriveError
 from .evolution import EvolutionClient, EvolutionError
 from .gmail import GmailClient, GmailError
 from .google_oauth import GoogleAuthError
+from .sheets import SheetsError
 from .state import Store
 
 log = logging.getLogger(__name__)
@@ -35,7 +47,10 @@ AJUDA = """*Assistente Gmail no WhatsApp*
 `/lida <n>` — marca como lida
 `/arquivar <n>` — tira da caixa de entrada
 
-ℹ️ `/status` — conexão e conta conectada
+👤 *CRM*
+`/contato <nome ou número>` — ficha, pasta no Drive e últimas interações
+
+ℹ️ `/status` — conexão, conta e CRM
 
 _Dica: mande um documento com a legenda `/enviar ...` ou `/responder <n> ...` para ir como anexo._"""
 
@@ -50,8 +65,11 @@ class Mensagem:
     texto: str
     from_me: bool
     de_grupo: bool
+    nome: str = ""          # pushName: como a pessoa aparece no WhatsApp
+    tipo: str = "texto"
     tem_midia: bool = False
     bruto: dict[str, Any] = field(default_factory=dict)
+    midia: dict[str, Any] | None = None  # preenchido sob demanda, uma vez só
 
 
 def extrair_mensagem(data: dict[str, Any]) -> Mensagem | None:
@@ -97,9 +115,32 @@ def extrair_mensagem(data: dict[str, Any]) -> Mensagem | None:
         texto=(texto or "").strip(),
         from_me=bool(key.get("fromMe")),
         de_grupo=jid.endswith("@g.us"),
+        nome=(data.get("pushName") or "").strip(),
+        tipo=_tipo_da_mensagem(conteudo),
         tem_midia=tem_midia,
         bruto=data,
     )
+
+
+TIPOS = {
+    "conversation": "texto",
+    "extendedTextMessage": "texto",
+    "documentMessage": "documento",
+    "documentWithCaptionMessage": "documento",
+    "imageMessage": "imagem",
+    "videoMessage": "video",
+    "audioMessage": "audio",
+    "stickerMessage": "figurinha",
+    "contactMessage": "contato",
+    "locationMessage": "localizacao",
+}
+
+
+def _tipo_da_mensagem(conteudo: dict[str, Any]) -> str:
+    for chave, rotulo in TIPOS.items():
+        if chave in conteudo:
+            return rotulo
+    return "outro"
 
 
 class Roteador:
@@ -109,11 +150,16 @@ class Roteador:
         evolution: EvolutionClient,
         gmail: GmailClient,
         store: Store,
+        crm: CRM | None = None,
     ) -> None:
         self.settings = settings
         self.evolution = evolution
         self.gmail = gmail
         self.store = store
+        self.crm = crm
+        # Ids das mensagens que nós mesmos enviamos, para não registrar o eco
+        # que a Evolution devolve como `fromMe`.
+        self._enviados: deque[str] = deque(maxlen=200)
         self.comandos: dict[str, Callable[[Mensagem, str], str]] = {
             "ajuda": self._cmd_ajuda,
             "help": self._cmd_ajuda,
@@ -128,6 +174,7 @@ class Roteador:
             "encaminhar": self._cmd_encaminhar,
             "lida": self._cmd_lida,
             "arquivar": self._cmd_arquivar,
+            "contato": self._cmd_contato,
         }
 
     # --- entrada ---
@@ -148,13 +195,19 @@ class Roteador:
 
     def _processar_mensagem(self, data: Any) -> None:
         msg = extrair_mensagem(data or {})
-        if msg is None or msg.from_me or msg.de_grupo or not msg.texto:
+        if msg is None or msg.de_grupo:
             return
+        if msg.from_me and msg.message_id in self._enviados:
+            return  # eco de uma resposta nossa
 
+        # 1. CRM: registra todo mundo, inclusive quem nunca vai receber resposta.
+        self._registrar_no_crm(msg)
+
+        # 2. Comandos: apenas a whitelist, e nunca as próprias mensagens.
+        if msg.from_me or not msg.texto:
+            return
         if not self.settings.autorizado(msg.numero):
-            # Silêncio deliberado: não confirmamos a existência do serviço a
-            # quem não está na whitelist.
-            log.warning("mensagem ignorada de número não autorizado: %s", msg.numero)
+            log.info("registrado sem responder (fora da whitelist): %s", msg.numero)
             return
 
         if not msg.texto.startswith("/"):
@@ -184,9 +237,80 @@ class Roteador:
 
     def _responder(self, msg: Mensagem, texto: str) -> None:
         try:
-            self.evolution.enviar_texto(msg.numero, texto)
+            resposta = self.evolution.enviar_texto(msg.numero, texto)
         except EvolutionError as exc:
             log.error("não consegui responder %s: %s", msg.numero, exc)
+            return
+        enviado_id = ((resposta or {}).get("key") or {}).get("id")
+        if enviado_id:
+            self._enviados.append(enviado_id)
+
+    # --- CRM ---
+
+    def _registrar_no_crm(self, msg: Mensagem) -> None:
+        """Grava a mensagem na planilha e o arquivo na pasta do atendimento.
+
+        Falha aqui nunca interrompe o atendimento: no pior caso perdemos o
+        registro daquela mensagem, mas o comando do usuário continua valendo.
+        """
+        if self.crm is None:
+            return
+        try:
+            arquivo_url = ""
+            if msg.tem_midia and self.settings.crm_salvar_midia:
+                arquivo_url = self._arquivar_midia(msg)
+            self.crm.registrar(
+                numero=msg.numero,
+                nome=msg.nome,
+                direcao="enviada" if msg.from_me else "recebida",
+                tipo=msg.tipo,
+                texto=msg.texto,
+                arquivo_url=arquivo_url,
+            )
+        except (CRMError, SheetsError, DriveError, GoogleAuthError) as exc:
+            log.error("CRM: não registrei a mensagem de %s: %s", msg.numero, exc)
+        except Exception:  # noqa: BLE001 - registro é acessório, não pode derrubar
+            log.exception("CRM: erro inesperado registrando %s", msg.numero)
+
+    def _arquivar_midia(self, msg: Mensagem) -> str:
+        """Sobe o arquivo recebido para a pasta do contato e devolve o link."""
+        midia = self._obter_midia(msg)
+        if not midia:
+            return ""
+        nome = midia.get("fileName") or f"{msg.tipo}-{msg.message_id[:8]}"
+        assert self.crm is not None
+        return self.crm.salvar_arquivo(
+            numero=msg.numero,
+            nome_contato=msg.nome,
+            nome_arquivo=nome,
+            conteudo=midia["conteudo"],
+            mimetype=midia.get("mimetype", ""),
+        )
+
+    def _obter_midia(self, msg: Mensagem) -> dict[str, Any] | None:
+        """Baixa a mídia da Evolution uma única vez por mensagem.
+
+        O CRM arquiva no Drive e o `/enviar` pode anexar ao e-mail — sem cache
+        seriam dois downloads do mesmo arquivo.
+        """
+        if msg.midia is not None:
+            return msg.midia or None
+        try:
+            bruta = self.evolution.baixar_midia(msg.bruto)
+        except EvolutionError as exc:
+            log.warning("não consegui baixar a mídia de %s: %s", msg.numero, exc)
+            msg.midia = {}
+            return None
+        b64 = bruta.get("base64") or ""
+        if not b64:
+            msg.midia = {}
+            return None
+        msg.midia = {
+            "conteudo": base64.b64decode(b64),
+            "mimetype": (bruta.get("mimetype") or "application/octet-stream").split(";")[0].strip(),
+            "fileName": bruta.get("fileName") or _nome_da_midia(msg),
+        }
+        return msg.midia
 
     # --- comandos ---
 
@@ -207,6 +331,15 @@ class Roteador:
             linhas.append(f"✉️ Total de mensagens: {perfil.get('messagesTotal', '?')}")
         except (GmailError, GoogleAuthError) as exc:
             linhas.append(f"📧 Gmail: erro — {exc}")
+
+        if self.crm is None:
+            linhas.append("👤 CRM: desativado")
+        else:
+            try:
+                linhas.append(f"👤 CRM: {self.crm.total_contatos()} contato(s)")
+                linhas.append(f"📊 Planilha: {self.crm.link_planilha()}")
+            except (SheetsError, GoogleAuthError) as exc:
+                linhas.append(f"👤 CRM: erro — {exc}")
         return "\n".join(linhas)
 
     def _cmd_emails(self, msg: Mensagem, arg: str) -> str:
@@ -309,6 +442,55 @@ class Roteador:
         self.gmail.arquivar(self._resolver_id(msg, arg))
         return "📦 Arquivado (saiu da caixa de entrada)."
 
+    def _cmd_contato(self, msg: Mensagem, arg: str) -> str:
+        if self.crm is None:
+            return "👤 O CRM não está configurado neste serviço."
+        if not arg:
+            raise ValueError("Diga quem procurar. Ex.: `/contato João` ou `/contato 5511999998888`")
+
+        numero = normalizar_numero(arg)
+        achados = (
+            [{"numero": numero}] if self.crm.contato(numero) else self.crm.buscar_por_nome(arg)
+        )
+        if not achados:
+            return f"👤 Nenhum contato com _{arg}_."
+        if len(achados) > 1:
+            linhas = [f"👤 *{len(achados)} contatos* para _{arg}_:\n"]
+            linhas += [
+                f"*{i}.* {a.get('nome') or '(sem nome)'} — `{a['numero']}`"
+                for i, a in enumerate(achados, start=1)
+            ]
+            linhas.append("\n_Repita com o número para ver a ficha._")
+            return "\n".join(linhas)
+
+        alvo = achados[0]["numero"]
+        ficha = self.crm.resumo_contato(alvo)
+        if not ficha:
+            return f"👤 Contato `{alvo}` sem ficha na planilha."
+
+        linhas = [
+            f"👤 *{ficha.get('Nome') or '(sem nome)'}*",
+            f"📱 `{ficha.get('Numero')}`",
+            f"🗓️ Primeiro contato: {ficha.get('Primeiro contato')}",
+            f"🕐 Último: {ficha.get('Ultimo contato')}",
+            f"💬 Mensagens: {ficha.get('Mensagens')}",
+            f"🏷️ Status: {ficha.get('Status') or '—'}",
+        ]
+        if ficha.get("Observacoes"):
+            linhas.append(f"📝 {ficha['Observacoes']}")
+        if ficha.get("Pasta no Drive"):
+            linhas.append(f"📁 {ficha['Pasta no Drive']}")
+
+        historico = self.crm.historico(alvo, limite=5)
+        if historico:
+            linhas.append("\n*Últimas interações*")
+            for bruto in historico:
+                item = bruto + [""] * (7 - len(bruto))
+                marcador = "▶️" if item[3] == "enviada" else "◀️"
+                resumo = _truncar(item[5] or f"({item[4]})", 70)
+                linhas.append(f"{marcador} {item[0]} — {resumo}")
+        return "\n".join(linhas)
+
     # --- apoio ---
 
     def _resolver_id(self, msg: Mensagem, arg: str) -> str:
@@ -325,21 +507,19 @@ class Roteador:
         return msg_id
 
     def _anexos_da_mensagem(self, msg: Mensagem) -> list[tuple[str, str, bytes]]:
-        """Se a mensagem do WhatsApp trouxe mídia, baixa para virar anexo."""
+        """Se a mensagem do WhatsApp trouxe mídia, reaproveita para virar anexo."""
         if not msg.tem_midia:
             return []
-        try:
-            midia = self.evolution.baixar_midia(msg.bruto)
-        except EvolutionError as exc:
-            log.warning("não consegui baixar a mídia: %s", exc)
-            raise ValueError("Não consegui baixar o arquivo anexado no WhatsApp.") from exc
-
-        b64 = midia.get("base64") or ""
-        if not b64:
-            raise ValueError("O arquivo veio vazio da Evolution API.")
-        nome = midia.get("fileName") or _nome_da_midia(msg) or "anexo"
-        mimetype = midia.get("mimetype") or "application/octet-stream"
-        return [(nome, mimetype.split(";")[0].strip(), base64.b64decode(b64))]
+        midia = self._obter_midia(msg)
+        if not midia:
+            raise ValueError("Não consegui baixar o arquivo anexado no WhatsApp.")
+        return [
+            (
+                midia.get("fileName") or "anexo",
+                midia.get("mimetype", "application/octet-stream"),
+                midia["conteudo"],
+            )
+        ]
 
 
 def _nome_da_midia(msg: Mensagem) -> str:

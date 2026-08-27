@@ -1,13 +1,13 @@
-"""Obtém o refresh token do Gmail — rode uma única vez, na sua máquina.
+"""Obtém o refresh token do Google — rode uma única vez, na sua máquina.
 
-    python -m whatsapp.autorizar_gmail --client-secrets client_secret.json
+    python -m whatsapp.autorizar_google --client-secrets client_secret.json
 
 Abre o navegador, você aprova o acesso na sua própria conta Google, e o script
 imprime o `GOOGLE_REFRESH_TOKEN` para colar no `.env`. Nenhuma senha passa por
 aqui: o consentimento acontece inteiramente no site do Google.
 
 Pré-requisito no Google Cloud Console (console.cloud.google.com):
-  1. Crie um projeto e ative a *Gmail API*
+  1. Crie um projeto e ative a *Gmail API* e a *Google Drive API*
   2. Tela de consentimento OAuth: tipo "Externo"
   3. PUBLIQUE o app (status "Em produção"). Em modo "Teste" o Google invalida
      o refresh token a cada 7 dias e o serviço para até você reautorizar.
@@ -32,7 +32,7 @@ from pathlib import Path
 
 from http_session import make_client
 
-from .google_oauth import AUTH_URL, ESCOPO_GMAIL, TOKEN_URL
+from .google_oauth import AUTH_URL, ESCOPOS, TOKEN_URL
 
 PAGINA_OK = """<!doctype html><meta charset="utf-8">
 <title>Autorizado</title>
@@ -111,7 +111,7 @@ def main() -> None:
             "client_id": client_id,
             "redirect_uri": redirect_uri,
             "response_type": "code",
-            "scope": ESCOPO_GMAIL,
+            "scope": ESCOPOS,
             "access_type": "offline",
             "prompt": "consent",
             "state": estado,

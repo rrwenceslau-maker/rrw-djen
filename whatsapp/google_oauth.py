@@ -5,7 +5,7 @@ Motivo: o repositório já centraliza TLS em `http_session.make_client`
 As bibliotecas oficiais usam httplib2 e ignoram esse contexto.
 
 Fluxo: guardamos apenas o *refresh token* (obtido uma única vez com
-`python -m whatsapp.autorizar_gmail`) e trocamos por access tokens de 1h.
+`python -m whatsapp.autorizar_google`) e trocamos por access tokens de 1h.
 """
 
 from __future__ import annotations
@@ -19,7 +19,14 @@ from .config import Settings
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+
+# `drive.file` da acesso apenas aos arquivos que o proprio app cria — e cobre
+# tambem a Sheets API para essas planilhas. Como criamos a pasta raiz e a
+# planilha do CRM, nao precisamos do escopo amplo de Drive nem do de
+# Spreadsheets, e `drive.file` nao e um escopo restrito pelo Google.
 ESCOPO_GMAIL = "https://www.googleapis.com/auth/gmail.modify"
+ESCOPO_DRIVE = "https://www.googleapis.com/auth/drive.file"
+ESCOPOS = f"{ESCOPO_GMAIL} {ESCOPO_DRIVE}"
 
 _lock = threading.Lock()
 
@@ -52,7 +59,7 @@ class TokenProvider:
             raise GoogleAuthError(
                 "Credenciais do Google ausentes. Defina GOOGLE_CLIENT_ID, "
                 "GOOGLE_CLIENT_SECRET e GOOGLE_REFRESH_TOKEN "
-                "(rode: python -m whatsapp.autorizar_gmail)."
+                "(rode: python -m whatsapp.autorizar_google)."
             )
         dados = {
             "client_id": self._client_id,

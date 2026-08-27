@@ -42,5 +42,9 @@ services:
         sync: false
       - key: GOOGLE_REFRESH_TOKEN
         sync: false
+      - key: CRM_PLANILHA_ID
+        sync: false
+      - key: CRM_PASTA_RAIZ_ID
+        sync: false
       - key: GMAIL_POLL_SECONDS
         value: "0"

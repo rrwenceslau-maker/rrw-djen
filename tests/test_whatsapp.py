@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from whatsapp.config import Settings, normalizar_numero  # noqa: E402
 from whatsapp.evolution import _fatiar  # noqa: E402
 from whatsapp.gmail import _extrair_corpo_e_anexos, _html_para_texto  # noqa: E402
+from whatsapp.crm import CRM  # noqa: E402
 from whatsapp.handlers import Roteador, extrair_mensagem  # noqa: E402
 from whatsapp.state import Store  # noqa: E402
 
@@ -35,6 +36,9 @@ def fazer_settings(tmp_path: Path, autorizados: tuple[str, ...] = ("551199999888
         gmail_poll_segundos=0,
         gmail_poll_query="is:unread",
         numero_notificacao="5511999998888",
+        crm_planilha_id="planilha-1",
+        crm_pasta_raiz_id="raiz-1",
+        crm_salvar_midia=True,
         state_file=tmp_path / "state.json",
         max_chars_mensagem=100,
     )

@@ -16,11 +16,14 @@ from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
 
 from .config import get_settings
+from .crm import CRM
+from .drive import DriveClient
 from .evolution import EvolutionClient, EvolutionError
 from .gmail import GmailClient
 from .google_oauth import TokenProvider
 from .handlers import Roteador
 from .notifier import Notificador
+from .sheets import SheetsClient
 from .state import Store
 
 logging.basicConfig(
@@ -31,9 +34,20 @@ log = logging.getLogger("whatsapp.webhook")
 
 settings = get_settings()
 store = Store(settings.state_file)
+tokens = TokenProvider(settings)
 evolution = EvolutionClient(settings)
-gmail = GmailClient(TokenProvider(settings))
-roteador = Roteador(settings, evolution, gmail, store)
+gmail = GmailClient(tokens)
+
+crm: CRM | None = None
+if settings.crm_configurado:
+    crm = CRM(
+        sheets=SheetsClient(tokens),
+        drive=DriveClient(tokens),
+        planilha_id=settings.crm_planilha_id,
+        pasta_raiz_id=settings.crm_pasta_raiz_id,
+    )
+
+roteador = Roteador(settings, evolution, gmail, store, crm=crm)
 notificador = Notificador(settings, evolution, gmail, store)
 
 
@@ -53,13 +67,18 @@ async def lifespan(app: FastAPI):
     if not settings.evolution_configurado:
         log.warning("EVOLUTION_URL/API_KEY/INSTANCE incompletos — envio desativado")
     if not settings.gmail_configurado:
-        log.warning("credenciais do Google ausentes — rode: python -m whatsapp.autorizar_gmail")
+        log.warning("credenciais do Google ausentes — rode: python -m whatsapp.autorizar_google")
     if not settings.numeros_autorizados:
         log.warning(
             "WHATSAPP_ALLOWED_NUMBERS vazio — TODA mensagem será ignorada (fail-closed)"
         )
     if not settings.webhook_token:
         log.warning("WEBHOOK_TOKEN vazio — o endpoint aceita qualquer origem")
+    if crm is None:
+        log.warning(
+            "CRM desativado — defina CRM_PLANILHA_ID e CRM_PASTA_RAIZ_ID "
+            "(rode: python -m whatsapp.criar_crm)"
+        )
 
     tarefa: asyncio.Task[None] | None = None
     if settings.gmail_poll_segundos > 0:
@@ -95,6 +114,7 @@ def health() -> dict[str, Any]:
         "gmail": settings.gmail_configurado,
         "numeros_autorizados": len(settings.numeros_autorizados),
         "polling_segundos": settings.gmail_poll_segundos,
+        "crm": crm is not None,
     }
 
 

@@ -59,9 +59,18 @@ class Settings:
     gmail_poll_query: str
     numero_notificacao: str
 
+    # --- CRM (planilha + pastas no Drive) ---
+    crm_planilha_id: str
+    crm_pasta_raiz_id: str
+    crm_salvar_midia: bool
+
     # --- Operação ---
     state_file: Path
     max_chars_mensagem: int
+
+    @property
+    def crm_configurado(self) -> bool:
+        return bool(self.crm_planilha_id and self.crm_pasta_raiz_id and self.gmail_configurado)
 
     @property
     def gmail_configurado(self) -> bool:
@@ -106,6 +115,10 @@ def get_settings() -> Settings:
         numero_notificacao=normalizar_numero(
             _env("WHATSAPP_NOTIFY_NUMBER") or (autorizados[0] if autorizados else "")
         ),
+        crm_planilha_id=_env("CRM_PLANILHA_ID"),
+        crm_pasta_raiz_id=_env("CRM_PASTA_RAIZ_ID"),
+        crm_salvar_midia=_env("CRM_SALVAR_MIDIA", "true").lower()
+        not in {"0", "false", "nao", "não", "off"},
         state_file=Path(_env("WHATSAPP_STATE_FILE") or (RAIZ / ".whatsapp_state.json")),
         max_chars_mensagem=_env_int("WHATSAPP_MAX_CHARS", 3500),
     )

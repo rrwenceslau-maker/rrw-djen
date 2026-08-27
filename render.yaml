@@ -9,3 +9,42 @@ services:
     envVars:
       - key: PYTHONUNBUFFERED
         value: "1"
+
+  - type: web
+    name: rrw-whatsapp-gmail
+    env: docker
+    plan: free
+    dockerfilePath: ./Dockerfile.whatsapp
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      # No plano free não há disco persistente: o estado (última listagem e
+      # ids já notificados) vive em /tmp e se perde a cada deploy.
+      - key: WHATSAPP_STATE_FILE
+        value: /tmp/whatsapp_state.json
+      # Os valores abaixo são segredos — preencha no painel do Render,
+      # nunca neste arquivo.
+      - key: EVOLUTION_URL
+        sync: false
+      - key: EVOLUTION_API_KEY
+        sync: false
+      - key: EVOLUTION_INSTANCE
+        sync: false
+      - key: WEBHOOK_TOKEN
+        sync: false
+      - key: WHATSAPP_ALLOWED_NUMBERS
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REFRESH_TOKEN
+        sync: false
+      - key: CRM_PLANILHA_ID
+        sync: false
+      - key: CRM_PASTA_RAIZ_ID
+        sync: false
+      - key: GMAIL_POLL_SECONDS
+        value: "0"

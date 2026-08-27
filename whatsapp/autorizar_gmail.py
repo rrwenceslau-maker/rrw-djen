@@ -8,10 +8,11 @@ aqui: o consentimento acontece inteiramente no site do Google.
 
 Pré-requisito no Google Cloud Console (console.cloud.google.com):
   1. Crie um projeto e ative a *Gmail API*
-  2. Tela de consentimento OAuth: tipo "Externo", adicione seu e-mail em
-     "Usuários de teste"
-  3. Credenciais > Criar credenciais > ID do cliente OAuth > *App para computador*
-  4. Baixe o JSON (client_secret_....json)
+  2. Tela de consentimento OAuth: tipo "Externo"
+  3. PUBLIQUE o app (status "Em produção"). Em modo "Teste" o Google invalida
+     o refresh token a cada 7 dias e o serviço para até você reautorizar.
+  4. Credenciais > Criar credenciais > ID do cliente OAuth > *App para computador*
+  5. Baixe o JSON (client_secret_....json)
 """
 
 from __future__ import annotations

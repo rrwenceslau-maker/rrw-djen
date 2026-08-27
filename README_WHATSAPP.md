@@ -44,10 +44,18 @@ O `<n>` é a posição na última listagem **daquela conversa** — rode `/email
 No [Google Cloud Console](https://console.cloud.google.com):
 
 1. Crie um projeto e ative a **Gmail API**
-2. Tela de consentimento OAuth → tipo **Externo** → adicione seu e-mail em
-   *Usuários de teste*
-3. **Credenciais → Criar credenciais → ID do cliente OAuth → App para computador**
-4. Baixe o JSON
+2. Tela de consentimento OAuth → tipo **Externo**
+3. **Publique o app** (botão *Publicar aplicativo*, status *Em produção*).
+   Isso é importante: enquanto o app fica em *Teste*, o Google **invalida o
+   refresh token a cada 7 dias** e o serviço para até você reautorizar.
+   Publicado, o token vale até você revogar em
+   [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+   Como o app não passou pela verificação do Google, na primeira autorização
+   aparece a tela *"O Google não verificou este app"* — em **Avançado → Acessar
+   (não seguro)** você segue. É esperado para um app de uso próprio; só a sua
+   conta terá acesso.
+4. **Credenciais → Criar credenciais → ID do cliente OAuth → App para computador**
+5. Baixe o JSON
 
 Depois, na sua máquina:
 

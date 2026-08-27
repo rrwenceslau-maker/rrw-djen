@@ -6,3 +6,5 @@ __pycache__/
 .DS_Store
 .streamlit/secrets.toml
 *.log
+.whatsapp_state.json
+client_secret*.json

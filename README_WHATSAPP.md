@@ -127,7 +127,13 @@ no WhatsApp. A consulta é configurável em `GMAIL_POLL_QUERY`; o destino é
 `WHATSAPP_NOTIFY_NUMBER` (ou o primeiro da whitelist).
 
 A **primeira** rodada apenas registra o que já existia, sem notificar — evita
-uma enxurrada de mensagens ao subir o serviço. Para testar na hora:
+uma enxurrada de mensagens ao subir o serviço.
+
+No plano free do Render, o polling só roda enquanto o serviço está acordado —
+ou seja, dentro da janela do keep-alive. E-mails que chegam de madrugada são
+avisados na primeira rodada da manhã, não na hora.
+
+Para testar na hora:
 
 ```bash
 curl -X POST http://localhost:8000/admin/verificar-gmail -H "x-webhook-token: SEU_WEBHOOK_TOKEN"
@@ -156,9 +162,38 @@ O [`render.yaml`](render.yaml) já traz o serviço `rrw-whatsapp-gmail` usando
 [`Dockerfile.whatsapp`](Dockerfile.whatsapp). Os segredos estão marcados com
 `sync: false` — preencha no painel do Render, nunca no arquivo.
 
-No plano free não há disco persistente: o estado (última listagem e ids já
-notificados) fica em `/tmp` e se perde a cada deploy. Na prática, significa
-rodar `/emails` de novo depois de um deploy.
+### Rodando no plano gratuito
+
+Dois limites do free e o que fazer com cada um:
+
+**Hibernação após 15 min sem tráfego.** Acordar leva ~30-60s, e nesse intervalo
+uma mensagem do WhatsApp pode se perder. A solução é um ping externo em
+`/health` — o endpoint não exige token justamente para isso.
+
+Não o deixe ligado 24 horas: a conta tem **750 horas/mês** somadas entre todos
+os serviços free. Acordado o tempo todo, só este serviço consumiria ~730h e não
+sobraria nada para o app DJEN. Uma janela comercial (seg-sex, 7h-20h) usa ~286h
+e deixa folga para os dois.
+
+*Opção A — [cron-job.org](https://cron-job.org)* (gratuito, 2 minutos, é o que
+recomendo): crie um job apontando para
+`https://SEU-SERVICO.onrender.com/health`, a cada 10 minutos, e em *Advanced*
+restrinja os dias para segunda a sexta e as horas para 7-20. Pronto.
+
+*Opção B — GitHub Actions*: o repositório traz
+[`.github/workflows/keepalive.yml`](.github/workflows/keepalive.yml) com o mesmo
+efeito, versionado junto do código. Para ligar, crie o secret `KEEPALIVE_URL`
+com a URL do `/health` em *Settings → Secrets and variables → Actions*. Sem o
+secret, o workflow sai sem fazer nada. Duas ressalvas: o GitHub suspende crons
+em repositórios sem commits por 60 dias, e o agendamento costuma atrasar alguns
+minutos em horários de pico.
+
+Fora da janela o serviço hiberna: a primeira mensagem demora, e se a Evolution
+desistir antes, basta mandar de novo. Se um dia isso incomodar, o plano Starter
+(US$7/mês) elimina a hibernação e o limite de horas.
+
+**Sem disco persistente.** O estado (última listagem e ids já notificados) fica
+em `/tmp` e se perde a cada deploy — na prática, rodar `/emails` de novo depois.
 
 ## Testes
 
